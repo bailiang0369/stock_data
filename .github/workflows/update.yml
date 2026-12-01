@@ -1,0 +1,114 @@
+name: Update A-Share Stock Data
+
+on:
+  # 每周一到五18:00自动运行（A股盘后）
+  schedule:
+    - cron: '0 18 * * 1-5'
+  # 手动触发
+  workflow_dispatch:
+    inputs:
+      force_update:
+        description: 'Force update all stocks (ignore existing files)'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  update-data:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+        
+    - name: Cache pip packages
+      uses: actions/cache@v3
+      with:
+        path: ~/.cache/pip
+        key: ${{ runner.os }}-pip-${{ hashFiles('scripts/requirements.txt') }}
+        
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r scripts/requirements.txt
+        
+    - name: Configure Git
+      run: |
+        git config --local user.email "action@github.com"
+        git config --local user.name "GitHub Action"
+        
+    - name: Update stock data
+      env:
+        FORCE_UPDATE: ${{ github.event.inputs.force_update }}
+      run: |
+        cd scripts
+        if [ "$FORCE_UPDATE" = "true" ]; then
+          echo "Force update mode enabled"
+          python update_data.py --force
+        else
+          echo "Normal update mode"
+          python update_data.py --update
+        fi
+        
+    - name: Check for changes
+      id: check-changes
+      run: |
+        if git diff --staged --quiet; then
+          echo "No changes to commit"
+          echo "has_changes=false" >> $GITHUB_OUTPUT
+        else
+          echo "Changes detected"
+          echo "has_changes=true" >> $GITHUB_OUTPUT
+        fi
+        
+    - name: Commit and push changes
+      if: steps.check-changes.outputs.has_changes == 'true'
+      run: |
+        git add data/ stock_list.txt metadata.json
+        git commit -m "Update stock data $(date '+%Y-%m-%d %H:%M:%S')"
+        git push
+        
+    - name: Create release
+      if: steps.check-changes.outputs.has_changes == 'true'
+      uses: actions/create-release@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        tag_name: data-$(date '+%Y-%m-%d')
+        release_name: "A-Share Stock Data Update - $(date '+%Y-%m-%d')"
+        body: |
+          ## 数据更新详情
+          - 更新时间: $(date '+%Y-%m-%d %H:%M:%S')
+          - 股票数量: 查看metadata.json
+          - 数据格式: Parquet（每股票一个文件）
+          - 字段: date, open, high, low, close, amount, inner_vol, outer_vol
+          
+          ## 使用方法
+          1. 下载最新数据文件
+          2. 使用scripts/download.py获取数据
+          3. 参考examples/中的示例代码
+          
+          ## 数据说明
+          - 历史数据范围: 1991-2026年
+          - 更新频率: 每交易日18:00
+          - 数据来源: pytdxdata（通达信）
+        draft: false
+        prerelease: false
+        
+    - name: Upload to artifacts
+      if: steps.check-changes.outputs.has_changes == 'true'
+      uses: actions/upload-artifact@v3
+      with:
+        name: stock-data-$(date '+%Y-%m-%d')
+        path: |
+          data/
+          stock_list.txt
+          metadata.json
